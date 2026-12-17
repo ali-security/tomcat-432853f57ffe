@@ -167,6 +167,86 @@ public class TestDefaultServletPut extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2017-12617: a PUT to a path with a trailing '/' must not create (or
+     * update) the file with the name minus the trailing '/'. A JSP uploaded
+     * that way would be executed by the JSP servlet on the next request.
+     */
+    @Test
+    public void testPutTrailingSlash() throws Exception {
+        // Configure a web app with a read/write default servlet
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", tempDocBase.getAbsolutePath());
+
+        Wrapper w = Tomcat.addServlet(ctxt, "default", DefaultServlet.class.getName());
+        w.addInitParameter("readonly", "false");
+        ctxt.addServletMappingDecoded("/", "default");
+
+        tomcat.start();
+
+        // Disable caching
+        ctxt.getResources().setCachingAllowed(false);
+
+        PutClient putClient = new PutClient(getPort());
+
+        // New file: PUT /test.jsp/ must not create test.jsp
+        putClient.setRequest(new String[] {
+                "PUT /test.jsp/ HTTP/1.1" + CRLF +
+                "Host: localhost:" + getPort() + CRLF +
+                contentRangeHeader +
+                "Content-Length: " + PATCH_LEN + CRLF +
+                CRLF +
+                PATCH_TEXT
+        });
+        putClient.connect();
+        putClient.processRequest(false);
+        Assert.assertTrue(putClient.getResponseLine(), putClient.isResponse409());
+        putClient.disconnect();
+        Assert.assertFalse(new File(tempDocBase, "test.jsp").exists());
+
+        putClient.reset();
+
+        // Existing file: PUT /test.txt/ must not update test.txt
+        putClient.setRequest(new String[] {
+                "PUT /test.txt HTTP/1.1" + CRLF +
+                "Host: localhost:" + getPort() + CRLF +
+                "Content-Length: " + START_LEN + CRLF +
+                CRLF +
+                START_TEXT
+        });
+        putClient.connect();
+        putClient.processRequest(false);
+        Assert.assertTrue(putClient.getResponseLine(), putClient.isResponse201());
+        putClient.disconnect();
+
+        putClient.reset();
+
+        putClient.setRequest(new String[] {
+                "PUT /test.txt/ HTTP/1.1" + CRLF +
+                "Host: localhost:" + getPort() + CRLF +
+                contentRangeHeader +
+                "Content-Length: " + PATCH_LEN + CRLF +
+                CRLF +
+                PATCH_TEXT
+        });
+        putClient.connect();
+        putClient.processRequest(false);
+        Assert.assertTrue(putClient.getResponseLine(), putClient.isResponse409());
+        putClient.disconnect();
+
+        // The original content is unchanged
+        ByteChunk responseBody = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/test.txt", responseBody, null);
+        Assert.assertEquals(200,  rc);
+        Assert.assertEquals(START_TEXT, responseBody.toString());
+
+        // A file is not visible via a path with a trailing '/'
+        responseBody.recycle();
+        rc = getUrl("http://localhost:" + getPort() + "/test.txt/", responseBody, null);
+        Assert.assertEquals(404,  rc);
+    }
+
+
     private static class PutClient extends SimpleHttpClient {
 
         public PutClient(int port) {
@@ -181,6 +261,11 @@ public class TestDefaultServletPut extends TomcatBaseTest {
 
         public boolean isResponse204() {
             return responseLineStartsWith("HTTP/1.1 204");
+        }
+
+
+        public boolean isResponse409() {
+            return responseLineStartsWith("HTTP/1.1 409");
         }
 
 
